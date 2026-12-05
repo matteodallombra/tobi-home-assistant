@@ -1,4 +1,4 @@
-"""Run Tobi on disposable Music Assistant 2.10.15 and Home Assistant 2026.12.0.
+"""Run Tobi on disposable Music Assistant 2.10.15 and Home Assistant 2026.11.3.
 
 Run with Music Assistant on PYTHONPATH and the Tobi provider staged in its disposable
 provider directory. Pass the isolated Home Assistant Python executable via TOBI_HA_PYTHON.

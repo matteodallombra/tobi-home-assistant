@@ -4,7 +4,7 @@ Tobi for iPhone can sync its latest podcast episode and playback position to Hom
 
 ## Install
 
-Requires Home Assistant 2026.12.0 or later and a Tobi build with Home Assistant pairing in its Podcasts settings.
+Requires Home Assistant 2026.11.3 or later and a Tobi build with Home Assistant pairing in its Podcasts settings.
 
 [![Add Tobi Podcasts to the Home Assistant Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=matteodallombra&repository=tobi-home-assistant&category=integration)
 
@@ -29,4 +29,4 @@ Disconnect in Tobi. In **Settings → Devices & services**, delete the **Tobi Po
 
 ## Local verification
 
-With Home Assistant Core 2026.12.0 installed in an isolated Python environment, run `python tests/test_lifecycle.py` from the repository root. The test uses a disposable config directory and binds Home Assistant to loopback.
+With Home Assistant Core 2026.11.3 installed in an isolated Python environment, run `python tests/test_lifecycle.py` from the repository root. The test uses a disposable config directory and binds Home Assistant to loopback.
