@@ -1,0 +1,11 @@
+{
+  "type": "music",
+  "domain": "tobi_podcasts",
+  "name": "Tobi Podcasts",
+  "description": "Play a podcast RSS feed and share its playback bookmark with Tobi.",
+  "stage": "experimental",
+  "codeowners": ["@matteodallombra"],
+  "multi_instance": true,
+  "provides": ["podcast"],
+  "support_url": "https://github.com/matteodallombra/tobi-home-assistant/issues"
+}

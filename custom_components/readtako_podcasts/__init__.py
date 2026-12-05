@@ -1,6 +1,7 @@
 """Store a Tobi podcast bookmark in Home Assistant."""
 
 import asyncio
+from datetime import UTC, datetime
 from hashlib import sha256
 from hmac import compare_digest
 import json
@@ -72,6 +73,7 @@ class BookmarkStore:
                 "revision": base_revision + 1,
                 "bookmark": bookmark,
                 "operation_id": operation_id,
+                "updated_at": datetime.now(UTC).isoformat(),
             }
             await self.store.async_save(next_state)
             if await self.store.async_load() != next_state:

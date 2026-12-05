@@ -1,6 +1,6 @@
 # Tobi Podcasts for Home Assistant
 
-Tobi for iPhone can sync its latest podcast episode and playback position to Home Assistant. This preview syncs one playback bookmark, including completion status. You can inspect it with the **Get Tobi playback bookmark** action. Music Assistant speaker playback, queue sync, and dashboard cards are planned.
+Tobi for iPhone can sync its latest podcast episode and playback position to Home Assistant. This preview syncs one playback bookmark, including completion status. You can inspect it with the **Get Tobi playback bookmark** action. The [Music Assistant source preview](MUSIC_ASSISTANT.md) shares playback bookmarks for a configured RSS feed. Queue sync and dashboard cards are planned.
 
 ## Install
 
