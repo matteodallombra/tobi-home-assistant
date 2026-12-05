@@ -1,31 +1,23 @@
 # Tobi Podcasts for Home Assistant
 
-Tobi for iPhone can sync its latest podcast episode and playback position to Home Assistant. This preview syncs one playback bookmark, including completion status. You can inspect it with the **Get Tobi playback bookmark** action. The [Music Assistant source preview](MUSIC_ASSISTANT.md) shares playback bookmarks for a configured RSS feed. Queue sync and dashboard cards are planned.
+Tobi for iPhone shares its podcast library, Up Next order, and latest playback bookmark with Home Assistant. Shows and episodes with embedded HTTP credentials stay on the phone. The integration includes the Tobi app icon.
 
-## Install
+## Install or update
 
-Requires Home Assistant 2026.11.3 or later and a Tobi build with Home Assistant pairing in its Podcasts settings.
+Requires Home Assistant 2026.11.3 or later and a Tobi build with Home Assistant pairing and library sync.
 
 [![Add Tobi Podcasts to the Home Assistant Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=matteodallombra&repository=tobi-home-assistant&category=integration)
 
-1. Back up your Home Assistant instance. Open **Settings → Marketplace → Add from link** and enter `https://github.com/matteodallombra/tobi-home-assistant`. Connect your GitHub account if Home Assistant prompts you.
-2. Open **Tobi Podcasts**, choose a version, and select **Install**. Follow any restart prompt from Home Assistant.
-3. On your iPhone, open **Tobi → Settings → Podcasts → Home Assistant**. Generate and copy the pairing code.
-4. On the same iPhone, open Home Assistant as an administrator. Select **Settings → Devices & services → Add integration → Tobi Podcasts**, then paste the code. The code stays on the iPhone clipboard for five minutes.
-5. In Tobi, enter your Home Assistant HTTPS address and tap **Connect**. Use your Home Assistant Cloud remote address to sync away from home.
+1. Back up your Home Assistant instance. In **Settings → Marketplace → Add from link**, enter `https://github.com/matteodallombra/tobi-home-assistant`. Connect GitHub if Home Assistant prompts you.
+2. Install **Tobi Podcasts 0.2.0**. If you already installed Tobi, use **Settings → Updates** and follow Home Assistant's restart prompt. Version 0.1.x pairings and bookmarks carry over.
+3. For a new pairing, generate the code in **Tobi → Settings → Podcasts → Home Assistant**. On the same iPhone, open Home Assistant, add the **Tobi Podcasts** integration under **Settings → Devices & services**, and paste the code. Return to Tobi, enter your Home Assistant HTTPS address, and tap **Connect**. Use your Home Assistant Cloud address for sync away from home.
+4. In Tobi's Home Assistant settings, tap **Sync Now**. Once you see the shared show and episode counts, open **Media → Tobi Podcasts** in Home Assistant. Browse **Up Next** or pick a show. You can select a compatible player in the Home Assistant Media panel.
 
-The integration stores its bookmark in a dedicated Home Assistant storage file. The pairing code only authorizes the bookmark API. Home Assistant stores a hash of the code and Tobi stores the code in the iPhone Keychain.
+The Home Assistant Media panel sends the episode URL to the selected player. The native Music Assistant source adds playback bookmark sync. See the [Music Assistant preview](https://github.com/matteodallombra/tobi-home-assistant/blob/music-assistant-preview/MUSIC_ASSISTANT.md) for that setup.
 
-## Verify the bookmark
+## Verify or remove
 
-1. Play a podcast in Tobi, then seek to a known time and pause. Check the status in **Tobi → Settings → Podcasts → Home Assistant**.
-2. In Home Assistant, open **Developer Tools → Actions**, select **Get Tobi playback bookmark** (`readtako_podcasts.get_bookmark`), and run it. Check the episode title and position in seconds.
-3. Repeat with Wi-Fi off to verify the Cloud connection. If you pause without a connection, open Tobi after the network is available and check that the pending update arrives.
-4. **Resume on iPhone** in Tobi’s Home Assistant settings plays the synced position if that episode is present and playable in your local library.
-
-## Remove the integration
-
-Disconnect in Tobi. In **Settings → Devices & services**, delete the **Tobi Podcasts** entry. This revokes the pairing and removes its bookmark file. If you installed from the Marketplace, open the repository there and select **Uninstall**. If you installed manually, remove the integration directory and restart Home Assistant. If you need to recover from a startup failure, remove that specific folder using your established config access and restart, or restore the backup through Home Assistant’s recovery process.
+Use **Developer Tools → Actions → Get Tobi playback bookmark** to inspect the latest position from Tobi. Tobi saves the pairing code in the iPhone Keychain, and Home Assistant stores its hash plus the library and bookmark in dedicated files. To remove the integration, disconnect in Tobi and delete **Tobi Podcasts** under **Settings → Devices & services**. Then uninstall it from Marketplace. That removes Tobi's data and revokes its pairing.
 
 ## Local verification
 

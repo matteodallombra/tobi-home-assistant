@@ -14,6 +14,7 @@ from homeassistant.core import SupportsResponse
 from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers.storage import Store
 
+from .catalog import CATALOG_BODY_BYTES, EMPTY_CATALOG, CatalogStore, validate_catalog
 from .const import DOMAIN, PAIRING_CODE_HASH
 
 MAX_BODY_BYTES = 16_384
@@ -22,13 +23,16 @@ EMPTY_STATE = {"revision": 0, "bookmark": None, "operation_id": None}
 
 async def async_setup(hass, config):
     hass.http.register_view(BookmarkView(hass))
+    hass.http.register_view(CatalogView(hass))
     return True
 
 
 async def async_setup_entry(hass, entry):
     store = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}", private=True, atomic_writes=True)
     state = await store.async_load()
-    bookmark_store = BookmarkStore(store, state or EMPTY_STATE, entry.data[PAIRING_CODE_HASH])
+    catalog_store = Store(hass, 1, f"{DOMAIN}.{entry.entry_id}.catalog", private=True, atomic_writes=True)
+    catalog = CatalogStore(catalog_store, await catalog_store.async_load() or EMPTY_CATALOG)
+    bookmark_store = BookmarkStore(store, state or EMPTY_STATE, entry.data[PAIRING_CODE_HASH], catalog)
     hass.data[DOMAIN] = bookmark_store
 
     async def get_bookmark(_call):
@@ -46,18 +50,22 @@ async def async_unload_entry(hass, entry):
     if store is not None:
         async with store.lock:
             store.active = False
+        async with store.catalog.lock:
+            store.catalog.active = False
     return True
 
 
 async def async_remove_entry(hass, entry):
     await Store(hass, 1, f"{DOMAIN}.{entry.entry_id}").async_remove()
+    await Store(hass, 1, f"{DOMAIN}.{entry.entry_id}.catalog").async_remove()
 
 
 class BookmarkStore:
-    def __init__(self, store, state, code_hash):
+    def __init__(self, store, state, code_hash, catalog):
         self.store = store
         self.state = state
         self.code_hash = code_hash
+        self.catalog = catalog
         self.lock = asyncio.Lock()
         self.active = True
 
@@ -114,10 +122,8 @@ def validated_payload(payload):
     }, revision, operation_id
 
 
-class BookmarkView(HomeAssistantView):
-    url = "/api/readtako_podcasts/v1/bookmark"
-    name = "api:readtako_podcasts:bookmark"
-    # The Tobi code authorizes this endpoint only. It is not a Home Assistant account token.
+class PairedTobiView(HomeAssistantView):
+    # The Tobi code gives access to this integration's data, independently of Home Assistant accounts.
     requires_auth = False
 
     def __init__(self, hass):
@@ -133,23 +139,47 @@ class BookmarkView(HomeAssistantView):
             raise web.HTTPForbidden()
         return store
 
+    async def _validated_body(self, request, max_bytes, validate):
+        size = request.content_length
+        if size is None or size > max_bytes:
+            raise web.HTTPRequestEntityTooLarge(max_size=max_bytes, actual_size=size or 0)
+        try:
+            async with asyncio.timeout(5):
+                raw = await request.content.readexactly(size)
+            return validate(json.loads(raw))
+        except (ValueError, UnicodeError, TimeoutError, asyncio.IncompleteReadError, RecursionError):
+            raise web.HTTPBadRequest() from None
+
+
+class BookmarkView(PairedTobiView):
+    url = "/api/readtako_podcasts/v1/bookmark"
+    name = "api:readtako_podcasts:bookmark"
+
     async def get(self, request):
         store = self._authorized_store(request)
         return self.json(store.state, headers={"Cache-Control": "no-store"})
 
     async def post(self, request):
         store = self._authorized_store(request)
-        size = request.content_length
-        if size is None or size > MAX_BODY_BYTES:
-            return self.json({"message": "Bookmark too large"}, status_code=413)
-        try:
-            async with asyncio.timeout(5):
-                raw = await request.content.readexactly(size)
-            payload = validated_payload(json.loads(raw))
-        except (ValueError, UnicodeError, TimeoutError, asyncio.IncompleteReadError, RecursionError):
-            return self.json({"message": "Invalid bookmark"}, status_code=400)
-
+        payload = await self._validated_body(request, MAX_BODY_BYTES, validated_payload)
         if self.hass.data.get(DOMAIN) is not store:
             raise web.HTTPForbidden()
         state, status = await store.write(*payload)
         return self.json(state, status_code=status, headers={"Cache-Control": "no-store"})
+
+
+class CatalogView(PairedTobiView):
+    url = "/api/readtako_podcasts/v1/catalog"
+    name = "api:readtako_podcasts:catalog"
+
+    async def get(self, request):
+        store = self._authorized_store(request)
+        return self.json(store.catalog.catalog, headers={"Cache-Control": "no-store"})
+
+    async def post(self, request):
+        store = self._authorized_store(request)
+        catalog = await self._validated_body(request, CATALOG_BODY_BYTES, validate_catalog)
+        if self.hass.data.get(DOMAIN) is not store:
+            raise web.HTTPForbidden()
+        await store.catalog.write(catalog)
+        return web.Response(status=204)

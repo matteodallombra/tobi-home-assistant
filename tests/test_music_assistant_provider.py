@@ -21,7 +21,11 @@ import wave
 from aiohttp import ClientSession, web
 
 BOOKMARK_PATH = "/api/readtako_podcasts/v1/bookmark"
-GUID = "tobi-provider-regression-episode"
+CATALOG_PATH = "/api/readtako_podcasts/v1/catalog"
+EPISODE_ID = sha256(b"tobi-provider-regression-episode").hexdigest()
+NEXT_ID = sha256(b"tobi-provider-next-episode").hexdigest()
+SHOW_ID = "b943edb8-bf69-4e64-8a30-eb9f1ea22483"
+
 
 
 async def serve_home_assistant():
@@ -53,23 +57,15 @@ async def provider_check(ha):
     from music_assistant import MusicAssistant
     from music_assistant.controllers.discovery.controller import DiscoveryController
     from music_assistant_models.enums import FlowStepType, MediaType
+    from music_assistant_models.errors import MediaNotFoundError
     from zeroconf.asyncio import AsyncZeroconf
 
     port = free_port()
     origin = f"http://127.0.0.1:{port}"
-    rss = f"""<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel>
-<title>Tobi fixture</title><link>{origin}/</link><description>Synthetic feed</description>
-<item><title>Test episode</title><guid isPermaLink="false">{GUID}</guid>
-<pubDate>Thu, 03 Dec 2026 00:00:00 GMT</pubDate><itunes:duration>120</itunes:duration>
-<enclosure url="{origin}/audio.wav" length="1920044" type="audio/wav"/>
-</item></channel></rss>"""
     audio = BytesIO()
     with wave.open(audio, "wb") as wav:
         wav.setparams((1, 2, 8000, 0, "NONE", "not compressed"))
         wav.writeframes(bytes(120 * 8000 * 2))
-
-    async def feed(_request):
-        return web.Response(text=rss, content_type="application/rss+xml")
 
     async def enclosure(request):
         return web.FileResponse(audio_path)
@@ -83,7 +79,6 @@ async def provider_check(ha):
         audio_path = root / "audio.wav"
         audio_path.write_bytes(audio.getvalue())
         app = web.Application()
-        app.router.add_get("/feed.rss", feed)
         app.router.add_get("/audio.wav", enclosure)
         runner = web.AppRunner(app)
         await runner.setup()
@@ -102,11 +97,23 @@ async def provider_check(ha):
                 await mass.start()
             flow = await mass.config.setup_provider("tobi_podcasts")
             assert flow.type == FlowStepType.FORM, flow
+            assert {entry.key for entry in flow.entries} == {"home_assistant_url", "pairing_code"}
             setup_values = {
-                "feed_url": f"{origin}/feed.rss",
                 "home_assistant_url": ha["base"],
                 "pairing_code": ha["code"],
             }
+            catalog = {
+                "shows": [{"id": SHOW_ID, "title": "Tobi fixture"}],
+                "episodes": [
+                    {
+                        "id": episode_id, "show_id": SHOW_ID, "title": title,
+                        "audio_url": f"{origin}/audio.wav", "duration": 120, "published": date,
+                    }
+                    for episode_id, title, date in [(NEXT_ID, "Next in Tobi", 2), (EPISODE_ID, "Test episode", 1)]
+                ],
+            }
+            async with ClientSession() as client:
+                await phone_catalog(client, ha, catalog)
             result = await mass.config.submit_setup_flow(flow.flow_id, setup_values)
             assert result.type == FlowStepType.FINISH, result
             provider = mass.get_provider(result.result["instance_id"])
@@ -114,9 +121,10 @@ async def provider_check(ha):
 
             podcasts = [item async for item in provider.get_library_podcasts()]
             assert [item.name for item in podcasts] == ["Tobi fixture"]
-            episodes = [item async for item in provider.get_podcast_episodes(podcasts[0].item_id)]
-            assert [item.item_id for item in episodes] == [GUID]
-            episode = episodes[0]
+            assert [item.name for item in await provider.browse(f"{provider.instance_id}://")] == [
+                "Up Next", "Tobi fixture",
+            ]
+            episode = await provider.get_podcast_episode(EPISODE_ID)
             stream = await provider.get_stream_details(episode.item_id, MediaType.PODCAST_EPISODE)
             assert stream.path == f"{origin}/audio.wav" and stream.can_seek
 
@@ -124,16 +132,45 @@ async def provider_check(ha):
                 async with client.get(stream.path, headers={"Range": "bytes=44-51"}) as response:
                     assert response.status == 206 and await response.read() == bytes(8)
                 await verify_progress(mass, provider, episode, client, ha)
+                path = f"{provider.instance_id}://up-next"
+                assert [item.item_id for item in await provider.browse(path)] == [NEXT_ID, EPISODE_ID]
+                second_show = {"id": str(uuid4()), "title": "New Tobi subscription"}
+                await phone_catalog(client, ha, {
+                    "shows": [*catalog["shows"], second_show],
+                    "episodes": list(reversed(catalog["episodes"])),
+                })
+                await asyncio.sleep(2.1)
+                assert [item.item_id for item in await provider.browse(path)] == [EPISODE_ID, NEXT_ID]
+                assert [item.name async for item in provider.get_library_podcasts()] == [
+                    "Tobi fixture", "New Tobi subscription",
+                ]
+                await phone_catalog(client, ha, {**catalog, "episodes": [catalog["episodes"][0]]})
+                await asyncio.sleep(2.1)
+                try:
+                    await provider.get_stream_details(EPISODE_ID, MediaType.PODCAST_EPISODE)
+                except MediaNotFoundError:
+                    pass
+                else:
+                    raise AssertionError("Removed Tobi episode still playable")
         finally:
             await mass.stop()
             await runner.cleanup()
+
+
+async def phone_catalog(client, ha, catalog):
+    async with client.post(
+        ha["base"] + CATALOG_PATH,
+        headers={"Authorization": f"Bearer {ha['code']}"},
+        json=catalog,
+    ) as response:
+        assert response.status == 204, await response.text()
 
 
 async def verify_progress(mass, provider, episode, client, ha):
     headers = {"Authorization": f"Bearer {ha['code']}"}
     url = ha["base"] + BOOKMARK_PATH
     bookmark = {
-        "episode_id": sha256(GUID.encode()).hexdigest(), "title": episode.name,
+        "episode_id": EPISODE_ID, "title": episode.name,
         "position": 38.5, "completed": False,
     }
 
@@ -174,8 +211,8 @@ async def verify_progress(mass, provider, episode, client, ha):
     assert active["revision"] == rewind["revision"] + 1
     rewind = await phone_write(active["revision"], 11)
     # Send both old-player reports through the provider and wait for conflict handling.
-    await provider.on_played(episode.media_type, GUID, False, 23, episode, True)
-    await provider.on_played(episode.media_type, GUID, False, 24, episode, False)
+    await provider.on_played(episode.media_type, EPISODE_ID, False, 23, episode, True)
+    await provider.on_played(episode.media_type, EPISODE_ID, False, 24, episode, False)
     assert (await stored_position(11))["revision"] == rewind["revision"]
 
 
@@ -190,7 +227,7 @@ async def main():
     try:
         address = await asyncio.wait_for(process.stdout.readline(), timeout=30)
         await provider_check(json.loads(address))
-        print("Passed Music Assistant setup, RSS browsing/range request, and two-way Home Assistant bookmarks.")
+        print("Passed Music Assistant setup, catalog browsing, reordering, removal, and two-way Home Assistant bookmarks.")
     finally:
         if process.returncode is None:
             process.stdin.close()

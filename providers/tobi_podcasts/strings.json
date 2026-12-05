@@ -1,9 +1,5 @@
 {
   "config_entries": {
-    "feed_url": {
-      "label": "Podcast RSS feed URL",
-      "description": "Use the same public RSS feed in Tobi. Add another Tobi Podcasts source for another feed."
-    },
     "home_assistant_url": {
       "label": "Home Assistant HTTPS address",
       "description": "The base address you entered in Tobi."

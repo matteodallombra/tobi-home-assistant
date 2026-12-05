@@ -1,28 +1,29 @@
-"""A Music Assistant podcast source backed by Tobi's Home Assistant bookmark."""
+"""A Music Assistant podcast source backed by Tobi's Home Assistant library."""
 
 from __future__ import annotations
 
 from asyncio import Lock
 from dataclasses import dataclass
-from datetime import datetime
-from hashlib import sha256
+from datetime import UTC, datetime
+from time import monotonic
 import re
 from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from aiohttp import ClientError, ClientTimeout
-from music_assistant_models.enums import MediaType
-from music_assistant_models.errors import InvalidProviderURI, ProviderUnavailableError
-from music_assistant_models.media_items import PodcastEpisode
+from music_assistant_models.enums import ContentType, MediaType, ProviderFeature, StreamType
+from music_assistant_models.errors import InvalidProviderURI, MediaNotFoundError, ProviderUnavailableError
+from music_assistant_models.media_items import (
+    AudioFormat, BrowseFolder, ItemMapping, Podcast, PodcastEpisode, ProviderMapping,
+)
+from music_assistant_models.streamdetails import StreamDetails
 from yarl import URL
 
-from music_assistant.providers.podcastfeed import (
-    CONF_FEED_URL,
-    SUPPORTED_FEATURES,
-    PodcastMusicprovider,
-)
+from music_assistant.models.music_provider import MusicProvider
 
 if TYPE_CHECKING:
+    from collections.abc import AsyncGenerator
+
     from music_assistant_models.config_entries import ProviderConfig
     from music_assistant_models.media_items import MediaItemType
     from music_assistant_models.provider import ProviderManifest
@@ -31,7 +32,8 @@ if TYPE_CHECKING:
 
 CONF_HOME_ASSISTANT_URL = "home_assistant_url"
 CONF_PAIRING_CODE = "pairing_code"
-BOOKMARK_PATH = "/api/readtako_podcasts/v1/bookmark"
+API_PATH = "/api/readtako_podcasts/v1"
+SUPPORTED_FEATURES = {ProviderFeature.BROWSE, ProviderFeature.LIBRARY_PODCASTS}
 
 
 @dataclass
@@ -49,17 +51,20 @@ class Playback:
 async def setup(
     mass: MusicAssistant, manifest: ProviderManifest, config: ProviderConfig
 ) -> TobiPodcastProvider:
-    """Create the source using Music Assistant's native podcast feed handling."""
+    """Create the source for a paired Tobi library."""
     return TobiPodcastProvider(mass, manifest, config, SUPPORTED_FEATURES)
 
 
-class TobiPodcastProvider(PodcastMusicprovider):
-    """Browse RSS episodes and share progress through the Tobi bookmark API."""
+class TobiPodcastProvider(MusicProvider):
+    """Browse the catalog and share progress through Home Assistant."""
+
+    @property
+    def is_streaming_provider(self) -> bool:
+        return False
 
     async def handle_async_init(self) -> None:
-        """Validate pairing before Music Assistant imports the feed."""
+        """Validate pairing and load the library shared by Tobi."""
         address = str(self.get_setup_value(CONF_HOME_ASSISTANT_URL) or "").strip()
-        feed = URL(str(self.get_setup_value(CONF_FEED_URL) or "").strip())
         base = URL(address)
         loopback = base.host in {"localhost", "127.0.0.1", "::1"}
         if (
@@ -72,20 +77,113 @@ class TobiPodcastProvider(PodcastMusicprovider):
             or base.fragment
         ):
             raise InvalidProviderURI("Enter the base HTTPS address of Home Assistant.")
-        if feed.scheme not in {"http", "https"} or not feed.host or feed.user is not None:
-            raise InvalidProviderURI("Enter a public podcast RSS feed URL.")
-        self._endpoint = base.with_path(BOOKMARK_PATH)
+        self._base = base
         self._code = str(self.get_setup_value(CONF_PAIRING_CODE) or "").strip().lower()
         if not re.fullmatch(r"[0-9a-f]{64}", self._code):
             raise InvalidProviderURI("Enter the pairing code from Tobi.")
         self._bookmark_lock = Lock()
         self._playback: Playback | None = None
-        await self._bookmark_request()
-        await super().handle_async_init()
+        self._catalog_lock = Lock()
+        self._catalog: dict | None = None
+        self._catalog_until = 0.0
+        await self._load_catalog()
 
-    def _episode_key(self, item_id: str) -> str:
-        """Match Tobi's SHA-256 of an RSS GUID or its enclosure URL."""
-        return sha256(item_id.strip().encode()).hexdigest()
+    async def _load_catalog(self) -> dict:
+        async with self._catalog_lock:
+            if self._catalog is not None and monotonic() < self._catalog_until:
+                return self._catalog
+            _, catalog = await self._request("catalog")
+            if not isinstance(catalog.get("shows"), list) or not isinstance(catalog.get("episodes"), list):
+                raise ProviderUnavailableError("Home Assistant did not return a Tobi podcast library.")
+            self._catalog = catalog
+            self._catalog_until = monotonic() + 2
+            return catalog
+
+    def _podcast(self, show: dict) -> Podcast:
+        return Podcast(
+            item_id=show["id"], provider=self.instance_id, name=show["title"],
+            provider_mappings={
+                ProviderMapping(item_id=show["id"], provider_domain=self.domain, provider_instance=self.instance_id)
+            },
+        )
+
+    def _episode(self, episode: dict, show: dict, position: int) -> PodcastEpisode:
+        item = PodcastEpisode(
+            item_id=episode["id"], provider=self.instance_id, name=episode["title"],
+            duration=episode["duration"], position=position,
+            podcast=ItemMapping(
+                item_id=show["id"], name=show["title"], media_type=MediaType.PODCAST,
+                provider=self.instance_id,
+            ),
+            provider_mappings={
+                ProviderMapping(
+                    item_id=episode["id"], provider_domain=self.domain,
+                    provider_instance=self.instance_id, url=episode["audio_url"],
+                )
+            },
+        )
+        item.metadata.release_date = datetime.fromtimestamp(episode["published"], tz=UTC)
+        return item
+
+    async def get_library_podcasts(self) -> AsyncGenerator[Podcast]:
+        catalog = await self._load_catalog()
+        for show in catalog["shows"]:
+            yield self._podcast(show)
+
+    def _find(self, items, item_id):
+        item = next((item for item in items if item["id"] == item_id), None)
+        if item is None:
+            raise MediaNotFoundError("Tobi has removed this item from the shared library.")
+        return item
+
+    async def get_podcast(self, prov_podcast_id: str) -> Podcast:
+        catalog = await self._load_catalog()
+        return self._podcast(self._find(catalog["shows"], prov_podcast_id))
+
+    async def get_podcast_episodes(self, prov_podcast_id: str) -> AsyncGenerator[PodcastEpisode]:
+        catalog = await self._load_catalog()
+        show = self._find(catalog["shows"], prov_podcast_id)
+        episodes = sorted(
+            (item for item in catalog["episodes"] if item["show_id"] == prov_podcast_id),
+            key=lambda item: item["published"],
+        )
+        for position, episode in reversed(list(enumerate(episodes, start=1))):
+            yield self._episode(episode, show, position)
+
+    async def get_podcast_episode(self, prov_episode_id: str) -> PodcastEpisode:
+        catalog = await self._load_catalog()
+        episode = self._find(catalog["episodes"], prov_episode_id)
+        show = self._find(catalog["shows"], episode["show_id"])
+        return self._episode(episode, show, 0)
+
+    async def browse(self, path: str) -> list[Podcast | PodcastEpisode | BrowseFolder]:
+        suffix = path.split("://", 1)[-1]
+        catalog = await self._load_catalog()
+        if suffix == "up-next":
+            shows = {show["id"]: show for show in catalog["shows"]}
+            return [
+                self._episode(episode, shows[episode["show_id"]], index)
+                for index, episode in enumerate(catalog["episodes"], start=1)
+            ]
+        if suffix:
+            return [episode async for episode in self.get_podcast_episodes(suffix)]
+        return [
+            BrowseFolder(item_id="up-next", provider=self.instance_id, name="Up Next"),
+            *(self._podcast(show) for show in catalog["shows"]),
+        ]
+
+    async def get_stream_details(self, item_id: str, media_type: MediaType) -> StreamDetails:
+        if media_type != MediaType.PODCAST_EPISODE:
+            raise MediaNotFoundError("Select a Tobi episode to play.")
+        catalog = await self._load_catalog()
+        episode = self._find(catalog["episodes"], item_id)
+        return StreamDetails(
+            provider=self.instance_id, item_id=item_id, media_type=media_type,
+            stream_type=StreamType.HTTP, path=episode["audio_url"],
+            audio_format=AudioFormat(content_type=ContentType.try_parse(episode["audio_url"])),
+            duration=episode["duration"] or None,
+            can_seek=True, allow_seek=True,
+        )
 
     async def get_resume_position(
         self, item_id: str, media_type: MediaType
@@ -99,7 +197,7 @@ class TobiPodcastProvider(PodcastMusicprovider):
             raise NotImplementedError from None
 
         bookmark = snapshot["bookmark"]
-        if not bookmark or bookmark["episode_id"] != self._episode_key(item_id):
+        if not bookmark or bookmark["episode_id"] != item_id:
             return False, 0, None
         timestamp = snapshot.get("updated_at")
         return (
@@ -121,7 +219,7 @@ class TobiPodcastProvider(PodcastMusicprovider):
         if media_type != MediaType.PODCAST_EPISODE or not isinstance(media_item, PodcastEpisode):
             return
 
-        episode_id = self._episode_key(prov_item_id)
+        episode_id = prov_item_id
         async with self._bookmark_lock:
             try:
                 await self._record(episode_id, media_item, position, fully_played, is_playing)
@@ -182,17 +280,25 @@ class TobiPodcastProvider(PodcastMusicprovider):
             play.revision = snapshot["revision"]
 
     async def _bookmark_request(self, update: dict | None = None) -> tuple[int, dict]:
+        status, snapshot = await self._request("bookmark", update)
+        if type(snapshot.get("revision")) is not int:
+            raise ProviderUnavailableError("Home Assistant did not return a Tobi bookmark.")
+        return status, snapshot
+
+    async def _request(self, resource: str, update: dict | None = None) -> tuple[int, dict]:
         async with self.mass.http_session.request(
             "GET" if update is None else "POST",
-            self._endpoint,
+            self._base.with_path(f"{API_PATH}/{resource}"),
             headers={"Authorization": f"Bearer {self._code}"},
             json=update,
             allow_redirects=False,
             timeout=ClientTimeout(total=8),
         ) as response:
+            if response.status == 404 and resource == "catalog":
+                raise ProviderUnavailableError("Update the Tobi Podcasts integration in Home Assistant.")
             if response.status not in ({200} if update is None else {200, 409}):
-                raise ProviderUnavailableError("Home Assistant rejected or could not read the Tobi bookmark.")
-            snapshot = await response.json()
-            if not isinstance(snapshot, dict) or type(snapshot.get("revision")) is not int:
-                raise ProviderUnavailableError("Home Assistant did not return a Tobi bookmark.")
-            return response.status, snapshot
+                raise ProviderUnavailableError(f"Home Assistant rejected or could not read the Tobi {resource}.")
+            data = await response.json()
+            if not isinstance(data, dict):
+                raise ProviderUnavailableError(f"Home Assistant did not return a Tobi {resource}.")
+            return response.status, data
