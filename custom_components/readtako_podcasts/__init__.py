@@ -49,12 +49,20 @@ async def async_setup_entry(hass, entry):
         hass, DOMAIN, "resume_on_speaker", bookmark_store.speaker.resume,
         schema=probatio.Schema({probatio.Required("speaker"): cv.entity_id}),
     )
+    async_register_admin_service(
+        hass, DOMAIN, "resume_on_sonos", bookmark_store.speaker.resume_on_sonos,
+        schema=probatio.Schema({
+            probatio.Required("speaker"): cv.entity_id,
+            probatio.Optional("first_up_next", default=False): cv.boolean,
+        }),
+    )
     return True
 
 
 async def async_unload_entry(hass, entry):
     hass.services.async_remove(DOMAIN, "get_bookmark")
     hass.services.async_remove(DOMAIN, "resume_on_speaker")
+    hass.services.async_remove(DOMAIN, "resume_on_sonos")
     store = hass.data.pop(DOMAIN, None)
     if store is not None:
         async with store.lock:

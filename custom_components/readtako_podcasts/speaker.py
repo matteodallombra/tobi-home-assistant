@@ -1,4 +1,4 @@
-"""Play a Tobi bookmark on an existing Music Assistant speaker."""
+"""Play and track the shared Tobi bookmark on a selected speaker."""
 
 import asyncio
 from contextlib import suppress
@@ -8,8 +8,11 @@ from time import monotonic
 from uuid import uuid4
 
 from aiohttp import web
+from homeassistant.components.media_player import MediaPlayerEntityFeature
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import entity_registry as er
+from homeassistant.helpers.entity_component import async_update_entity
+from homeassistant.util import dt as dt_util
 
 _LOGGER = logging.getLogger(__name__)
 _ACTIVE_STATES = {"playing", "paused"}
@@ -36,7 +39,7 @@ async def _queue_items(queues, player_id):
 
 
 class SpeakerPlayback:
-    """Track only the Music Assistant queue item started by Tobi."""
+    """Track only the playback started by the current Tobi handoff."""
 
     def __init__(self, hass, entry, store):
         self.hass = hass
@@ -82,17 +85,7 @@ class SpeakerPlayback:
             if queues.get(player_id) is None:
                 raise ServiceValidationError("That speaker has no Music Assistant queue.")
 
-            bookmark = self.store.state["bookmark"]
-            revision = self.store.state["revision"]
-            episode = (
-                self.store.catalog.episodes.get(bookmark["episode_id"])
-                if bookmark and not bookmark["completed"] else None
-            )
-            resume_at = bookmark["position"] if episode is not None else 0
-            if episode is None:
-                episode = next(iter(self.store.catalog.episodes.values()), None)
-            if episode is None:
-                raise ServiceValidationError("Sync Tobi on the iPhone to share a playable podcast.")
+            episode, resume_at, revision = self._selection()
 
             try:
                 async with asyncio.timeout(25):
@@ -121,45 +114,138 @@ class SpeakerPlayback:
                             await queues.delete_item(player_id, item_id)
                         raise ServiceValidationError("Tobi's bookmark changed. Run Resume on Music Assistant again.")
                     await queues.play_index(player_id, item_id, seek_position=allowed_position)
-                    await self._wait_for_playback(queues, player_id, item_id)
+
+                    def sample():
+                        queue = queues.get(player_id)
+                        if _episode_on_queue(queue, item_id) and queue.state in _ACTIVE_STATES:
+                            return queue.state, queue.corrected_elapsed_time
+                        return None, None
+
+                    await self._wait_until(lambda: sample()[0] is not None)
             except (MusicAssistantError, MusicAssistantClientException, TimeoutError) as error:
                 raise ServiceValidationError(
                     "Music Assistant could not confirm playback on the selected speaker."
                 ) from error
 
-            if not self.store.active:
-                return
-            await self.stop_tracking()
-            self.task = self.entry.async_create_background_task(
-                self.hass,
-                self._track(queues, player_id, item_id, episode, revision, track.duration or 0),
-                f"{self.entry.domain} speaker playback",
-            )
+            await self._start_tracking(sample, episode, revision, track.duration or 0)
 
-    async def _wait_for_playback(self, queues, player_id, item_id):
+    async def resume_on_sonos(self, call):
+        speaker = call.data["speaker"]
+        entity = er.async_get(self.hass).async_get(speaker)
+        if entity is None or entity.domain != "media_player" or entity.platform != "sonos":
+            raise ServiceValidationError("Choose a speaker from Home Assistant's Sonos integration.")
+
+        async with self.lock:
+            if not self.store.active:
+                raise ServiceValidationError("Tobi Podcasts is unloading.")
+            episode, resume_at, revision = self._selection(first_up_next=call.data["first_up_next"])
+            state = self.hass.states.get(speaker)
+            if state is None or state.state in ("unavailable", "unknown"):
+                raise ServiceValidationError("That Sonos speaker is unavailable.")
+            if resume_at and not state.attributes.get("supported_features", 0) & MediaPlayerEntityFeature.SEEK:
+                raise ServiceValidationError("That Sonos speaker does not report seek support.")
+
+            url = episode["audio_url"]
+
+            def current():
+                state = self.hass.states.get(speaker)
+                if state and state.state in _ACTIVE_STATES and state.attributes.get("media_content_id") == url:
+                    return state
+                return None
+
+            def sample():
+                state = current()
+                if state is None:
+                    return None, None
+                position = state.attributes.get("media_position")
+                updated = state.attributes.get("media_position_updated_at")
+                if position is not None and state.state == "playing" and updated is not None:
+                    if isinstance(updated, str):
+                        updated = dt_util.parse_datetime(updated)
+                    if updated is not None and updated.tzinfo is not None:
+                        position += max(0.0, (dt_util.utcnow() - updated).total_seconds())
+                return state.state, position
+
+            try:
+                async with asyncio.timeout(25):
+                    if current() is None:
+                        await self.hass.services.async_call("media_player", "play_media", {
+                            "entity_id": speaker, "media_content_id": url, "media_content_type": "music",
+                        }, blocking=True)
+                        await self._wait_until(lambda: current() is not None)
+                    elif current().state == "paused":
+                        await self.hass.services.async_call(
+                            "media_player", "media_play", {"entity_id": speaker}, blocking=True,
+                        )
+                    state = current()
+                    if state is None:
+                        raise ServiceValidationError("The Sonos speaker changed playback before Tobi could resume.")
+                    duration = state.attributes.get("media_duration") or episode["duration"]
+                    if resume_at:
+                        if self.store.state["revision"] != revision or not self.store.active:
+                            raise ServiceValidationError("Tobi's bookmark changed. Run Resume Tobi on Sonos again.")
+                        position = int(resume_at)
+                        if duration:
+                            position = min(position, max(0, int(duration) - 1))
+                        await self.hass.services.async_call("media_player", "media_seek", {
+                            "entity_id": speaker, "seek_position": position,
+                        }, blocking=True)
+
+                        def at_bookmark():
+                            state = current()
+                            reported = state.attributes.get("media_position") if state else None
+                            return reported is not None and position - 1 <= reported <= position + 3
+
+                        if not at_bookmark():
+                            await async_update_entity(self.hass, speaker)
+                            await self._wait_until(at_bookmark)
+            except TimeoutError as error:
+                raise ServiceValidationError("Sonos did not confirm playback at the saved position.") from error
+
+            await self._start_tracking(sample, episode, revision, duration)
+
+    def _selection(self, *, first_up_next=False):
+        bookmark = self.store.state["bookmark"]
+        revision = self.store.state["revision"]
+        episodes = self.store.catalog.episodes
+        episode = episodes.get(bookmark["episode_id"]) if bookmark and not bookmark["completed"] else None
+        if episode is None or first_up_next:
+            episode = next(iter(episodes.values()), None)
+        if episode is None:
+            raise ServiceValidationError("Sync Tobi on the iPhone to share a playable podcast.")
+        has_bookmark = bookmark and not bookmark["completed"] and bookmark["episode_id"] == episode["id"]
+        return episode, bookmark["position"] if has_bookmark else 0, revision
+
+    async def _start_tracking(self, sample, episode, revision, duration):
+        if not self.store.active:
+            return
+        await self.stop_tracking()
+        self.task = self.entry.async_create_background_task(
+            self.hass, self._track(sample, episode, revision, duration),
+            f"{self.entry.domain} speaker playback",
+        )
+
+    async def _wait_until(self, condition):
         for _ in range(40):
-            queue = queues.get(player_id)
-            if _episode_on_queue(queue, item_id) and queue.state in _ACTIVE_STATES:
+            if condition():
                 return
             await asyncio.sleep(0.25)
         raise TimeoutError
 
-    async def _track(self, queues, player_id, item_id, episode, revision, duration):
+    async def _track(self, sample, episode, revision, duration):
         last_written = None
         last_write_time = 0.0
         last_position = None
         previous_state = None
         while self.store.active and self.store.state["revision"] == revision:
-            queue = queues.get(player_id)
-            owns_playback = _episode_on_queue(queue, item_id) and queue.state in _ACTIVE_STATES
-            if owns_playback:
-                position = queue.corrected_elapsed_time
-                if math.isfinite(position):
-                    last_position = round(min(max(0.0, position), duration or 604800), 2)
-            elif last_position is None:
+            state, position = sample()
+            owns_playback = state is not None
+            if owns_playback and position is not None and math.isfinite(position):
+                last_position = round(min(max(0.0, position), duration or 604800), 2)
+            elif not owns_playback and last_position is None:
                 return
 
-            state = queue.state if owns_playback else "stopped"
+            state = state if owns_playback else "stopped"
             complete = not owns_playback and duration > 0 and last_position >= duration - 2
             now = monotonic()
             changed = (last_position, complete) != last_written
@@ -176,7 +262,7 @@ class SpeakerPlayback:
                     async with self.lock:
                         snapshot, status = await self.store.write(bookmark, revision, str(uuid4()))
                 except (OSError, web.HTTPException):
-                    _LOGGER.warning("Tobi could not save the Music Assistant playback position.")
+                    _LOGGER.warning("Tobi could not save the speaker playback position.")
                     return
                 if status != 200:
                     return

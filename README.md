@@ -9,9 +9,17 @@ Requires Home Assistant 2026.11.3 or later and a Tobi build with Home Assistant 
 [![Add Tobi Podcasts to the Home Assistant Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=matteodallombra&repository=tobi-home-assistant&category=integration)
 
 1. Back up your Home Assistant instance. In **Settings → Marketplace → Add from link**, enter `https://github.com/matteodallombra/tobi-home-assistant`. Connect GitHub if Home Assistant prompts you.
-2. Install **Tobi Podcasts 0.2.1**. If you already installed Tobi, use **Settings → Updates** and follow Home Assistant's restart prompt. Existing pairings, catalogs, and bookmarks carry over.
+2. Install **Tobi Podcasts 0.2.2**. If you already installed Tobi, use **Settings → Updates** and follow Home Assistant's restart prompt. Existing pairings, catalogs, and bookmarks carry over.
 3. For a new pairing, generate the code in **Tobi → Settings → Podcasts → Home Assistant**. On the same iPhone, open Home Assistant, add the **Tobi Podcasts** integration under **Settings → Devices & services**, and paste the code. Return to Tobi, enter your Home Assistant HTTPS address, and tap **Connect**. Use your Home Assistant Cloud address for sync away from home.
 4. In Tobi's Home Assistant settings, tap **Sync Now**. Once you see the shared show and episode counts, open **Media → Tobi Podcasts** in Home Assistant. Browse **Up Next** or pick a show. You can select a compatible player in the Home Assistant Media panel.
+
+## Resume on Sonos
+
+Use **Developer Tools → Actions → Resume Tobi on Sonos** and select a speaker connected through Home Assistant's Sonos integration. The action starts the shared episode and seeks to the bookmark once the speaker reports playback. Pause on the speaker, then use **Sync Now → Resume on iPhone** in Tobi to return to the phone. The action is `readtako_podcasts.resume_on_sonos` in automations.
+
+Opening an episode directly from **Media → Tobi Podcasts** plays it from the beginning. Use the resume action to share progress with Tobi.
+
+To play the first episode in Up Next when a physical button is pressed, create a Home Assistant automation with your button's press as the trigger. Add **Resume Tobi on Sonos**, select the speaker, and turn on **Start with first Up Next episode**. The action reads Tobi's latest synced order each time. If the saved bookmark is for a different episode, the first episode starts at the beginning.
 
 ## Resume on Music Assistant
 

@@ -15,6 +15,11 @@ from .catalog import EMPTY_CATALOG
 from .const import DOMAIN
 
 
+def _episode_mime_type(url):
+    mime, _ = guess_type(urlsplit(url).path)
+    return mime if mime and mime.startswith("audio/") else "audio/mpeg"
+
+
 async def async_get_media_source(hass):
     return TobiMediaSource(hass)
 
@@ -33,8 +38,7 @@ class TobiMediaSource(MediaSource):
         if episode is None:
             raise Unresolvable("This episode is no longer in Tobi's playable library.")
         url = episode["audio_url"]
-        mime, _ = guess_type(urlsplit(url).path)
-        return PlayMedia(url, mime if mime and mime.startswith("audio/") else "audio/mpeg")
+        return PlayMedia(url, _episode_mime_type(url))
 
     async def async_browse_media(self, item):
         store = self.hass.data.get(DOMAIN)
@@ -74,7 +78,7 @@ class TobiMediaSource(MediaSource):
                 identifier=f"episode/{episode['id']}",
                 title=episode["title"],
                 media_class=MediaClass.EPISODE,
-                media_content_type=MediaType.MUSIC,
+                media_content_type=_episode_mime_type(episode["audio_url"]),
                 can_play=True,
                 can_expand=False,
             )

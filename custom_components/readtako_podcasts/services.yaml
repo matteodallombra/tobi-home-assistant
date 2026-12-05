@@ -2,6 +2,26 @@ get_bookmark:
   name: Get Tobi playback bookmark
   description: Read the latest podcast episode and playback position that Tobi synced.
 
+resume_on_sonos:
+  name: Resume Tobi on Sonos
+  description: Resume Tobi's bookmarked episode or play the first episode in Up Next on a Sonos speaker.
+  fields:
+    speaker:
+      name: Speaker
+      description: The Sonos speaker that should play the episode.
+      required: true
+      selector:
+        entity:
+          filter:
+            - domain: media_player
+              integration: sonos
+    first_up_next:
+      name: Start with first Up Next episode
+      description: Pick the first episode from Tobi's synced Up Next list. Use the saved position when it belongs to that episode.
+      default: false
+      selector:
+        boolean:
+
 resume_on_speaker:
   name: Resume Tobi on Music Assistant
   description: Resume Tobi's latest episode on an existing Music Assistant speaker and sync its progress. Starts the first episode in Up Next when there is no playable bookmark.
