@@ -9,13 +9,16 @@ import math
 import re
 
 from aiohttp import web
+import probatio
 from homeassistant.components.http import HomeAssistantView
 from homeassistant.core import SupportsResponse
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.service import async_register_admin_service
 from homeassistant.helpers.storage import Store
 
 from .catalog import CATALOG_BODY_BYTES, EMPTY_CATALOG, CatalogStore, validate_catalog
 from .const import DOMAIN, PAIRING_CODE_HASH
+from .speaker import SpeakerPlayback
 
 MAX_BODY_BYTES = 16_384
 EMPTY_STATE = {"revision": 0, "bookmark": None, "operation_id": None}
@@ -34,6 +37,7 @@ async def async_setup_entry(hass, entry):
     catalog = CatalogStore(catalog_store, await catalog_store.async_load() or EMPTY_CATALOG)
     bookmark_store = BookmarkStore(store, state or EMPTY_STATE, entry.data[PAIRING_CODE_HASH], catalog)
     hass.data[DOMAIN] = bookmark_store
+    bookmark_store.speaker = SpeakerPlayback(hass, entry, bookmark_store)
 
     async def get_bookmark(_call):
         return {key: bookmark_store.state[key] for key in ("revision", "bookmark")}
@@ -41,15 +45,21 @@ async def async_setup_entry(hass, entry):
     async_register_admin_service(
         hass, DOMAIN, "get_bookmark", get_bookmark, supports_response=SupportsResponse.ONLY
     )
+    async_register_admin_service(
+        hass, DOMAIN, "resume_on_speaker", bookmark_store.speaker.resume,
+        schema=probatio.Schema({probatio.Required("speaker"): cv.entity_id}),
+    )
     return True
 
 
 async def async_unload_entry(hass, entry):
     hass.services.async_remove(DOMAIN, "get_bookmark")
+    hass.services.async_remove(DOMAIN, "resume_on_speaker")
     store = hass.data.pop(DOMAIN, None)
     if store is not None:
         async with store.lock:
             store.active = False
+        await store.speaker.stop_tracking()
         async with store.catalog.lock:
             store.catalog.active = False
     return True

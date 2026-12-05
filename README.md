@@ -1,6 +1,6 @@
 # Tobi Podcasts for Home Assistant
 
-Tobi for iPhone shares its podcast library, Up Next order, and latest playback bookmark with Home Assistant. Shows and episodes with embedded HTTP credentials stay on the phone. The integration includes the Tobi app icon.
+Tobi for iPhone shares its podcast library, Up Next order, and latest playback bookmark with Home Assistant. Shows and episodes with embedded HTTP credentials stay on the phone.
 
 ## Install or update
 
@@ -9,11 +9,19 @@ Requires Home Assistant 2026.11.3 or later and a Tobi build with Home Assistant 
 [![Add Tobi Podcasts to the Home Assistant Marketplace](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=matteodallombra&repository=tobi-home-assistant&category=integration)
 
 1. Back up your Home Assistant instance. In **Settings → Marketplace → Add from link**, enter `https://github.com/matteodallombra/tobi-home-assistant`. Connect GitHub if Home Assistant prompts you.
-2. Install **Tobi Podcasts 0.2.0**. If you already installed Tobi, use **Settings → Updates** and follow Home Assistant's restart prompt. Version 0.1.x pairings and bookmarks carry over.
+2. Install **Tobi Podcasts 0.2.1**. If you already installed Tobi, use **Settings → Updates** and follow Home Assistant's restart prompt. Existing pairings, catalogs, and bookmarks carry over.
 3. For a new pairing, generate the code in **Tobi → Settings → Podcasts → Home Assistant**. On the same iPhone, open Home Assistant, add the **Tobi Podcasts** integration under **Settings → Devices & services**, and paste the code. Return to Tobi, enter your Home Assistant HTTPS address, and tap **Connect**. Use your Home Assistant Cloud address for sync away from home.
 4. In Tobi's Home Assistant settings, tap **Sync Now**. Once you see the shared show and episode counts, open **Media → Tobi Podcasts** in Home Assistant. Browse **Up Next** or pick a show. You can select a compatible player in the Home Assistant Media panel.
 
-The Home Assistant Media panel sends the episode URL to the selected player. The native Music Assistant source adds playback bookmark sync. See the [Music Assistant preview](https://github.com/matteodallombra/tobi-home-assistant/blob/music-assistant-preview/MUSIC_ASSISTANT.md) for that setup.
+## Resume on Music Assistant
+
+Use your existing Music Assistant server and the built-in [Home Assistant Music Assistant integration](https://www.home-assistant.io/integrations/music_assistant/). The speaker you want to use should show up as a Music Assistant media player in Home Assistant.
+
+1. In Tobi, tap **Sync Now** to share the latest position with Home Assistant.
+2. In Home Assistant, open **Developer Tools → Actions → Resume Tobi on Music Assistant**, select a Music Assistant speaker, and run the action. It starts at the saved position or plays the first shared episode in Up Next if there is no resumable bookmark. The remaining items in the speaker's queue stay in place. You can use the same action in an automation as `readtako_podcasts.resume_on_speaker`.
+3. Pause in Music Assistant when you want to move back to the iPhone. In Tobi, open **Settings → Podcasts → Home Assistant**, tap **Sync Now**, then **Resume on iPhone**.
+
+The action syncs the episode it starts. Direct playback from **Media → Tobi Podcasts** plays the episode URL. Manage the shared Up Next list in Tobi. For native browsing inside Music Assistant, see the [development preview](https://github.com/matteodallombra/tobi-home-assistant/blob/music-assistant-preview/MUSIC_ASSISTANT.md).
 
 ## Verify or remove
 
@@ -21,4 +29,6 @@ Use **Developer Tools → Actions → Get Tobi playback bookmark** to inspect th
 
 ## Local verification
 
-With Home Assistant Core 2026.11.3 installed in an isolated Python environment, run `python tests/test_lifecycle.py` from the repository root. The test uses a disposable config directory and binds Home Assistant to loopback.
+With Home Assistant Core 2026.11.3 installed in an isolated Python environment, run `python tests/test_lifecycle.py` from this checkout. The test uses a disposable config directory and binds Home Assistant to loopback.
+
+For the speaker handoff regression, also install Home Assistant's Music Assistant client requirement in that environment. Set `TOBI_MA_SOURCE` and `TOBI_MA_PYTHON` to a disposable Music Assistant 2.10.15 source checkout and its Python interpreter, then run `python tests/test_live_music_assistant.py`. This starts a loopback Music Assistant server with a virtual speaker and synthetic audio. Install FFmpeg for the fixture server.

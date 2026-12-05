@@ -159,6 +159,7 @@ class IntegrationLifecycle(unittest.IsolatedAsyncioTestCase):
             async with client.get(self.url, headers=headers) as response:
                 self.assertEqual(response.status, 403)
         self.assertFalse(self.hass.services.has_service(DOMAIN, "get_bookmark"))
+        self.assertFalse(self.hass.services.has_service(DOMAIN, "resume_on_speaker"))
         self.assertFalse(store_path.exists())
         self.assertFalse(catalog_path.exists())
         self.assertEqual(self.sentinel.read_text(), "unrelated data")
