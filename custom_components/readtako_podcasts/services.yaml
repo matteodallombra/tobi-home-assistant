@@ -1,0 +1,3 @@
+get_bookmark:
+  name: Get Tobi playback bookmark
+  description: Read the latest podcast episode and playback position that Tobi synced.

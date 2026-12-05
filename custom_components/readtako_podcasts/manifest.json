@@ -1,0 +1,17 @@
+{
+  "domain": "readtako_podcasts",
+  "name": "Tobi Podcasts",
+  "codeowners": [
+    "@matteodallombra"
+  ],
+  "config_flow": true,
+  "dependencies": [
+    "http"
+  ],
+  "documentation": "https://github.com/matteodallombra/tobi-home-assistant",
+  "integration_type": "service",
+  "iot_class": "local_push",
+  "issue_tracker": "https://github.com/matteodallombra/tobi-home-assistant/issues",
+  "requirements": [],
+  "version": "0.1.0"
+}
